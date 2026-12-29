@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SpamShield — Smart Spam Detection</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div>
+        <h1>SpamShield</h1>
+        <p class="subtitle">Smart SMS &amp; Text Spam Detection • NLTK Pipeline, 4-Model Comparison &amp; Live Analytics</p>
+      </div>
+      <div class="kpi-row">
+        <div class="kpi-pill">
+          <span class="kpi-label">Dataset</span>
+          <strong>{{ "{:,}".format(summary.total_messages) }} Msgs</strong>
+        </div>
+        <div class="kpi-pill">
+          <span class="kpi-label">Best Model</span>
+          <strong>{{ best_model }}</strong>
+        </div>
+        <div class="kpi-pill highlight">
+          <span class="kpi-label">Top Accuracy</span>
+          <strong>{{ metrics[0]["Accuracy"] }}%</strong>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Row 1: Single / Batch Input + Live Verdict & NLTK Pipeline -->
+    <section class="grid-two">
+      <div class="card">
+        <div class="card-header header-with-action">
+          <div>
+            <h2>Message Analyzer</h2>
+            <p>Graphs and token weights adjust live as you type, or run a multi-line batch check.</p>
+          </div>
+          <div class="mode-tabs">
+            <button type="button" class="mode-tab active" data-mode="single">Single</button>
+            <button type="button" class="mode-tab" data-mode="batch">Batch</button>
+          </div>
+        </div>
+
+        <label for="model-select" class="field-label">Primary Classifier</label>
+        <select id="model-select" class="select-input">
+          {% for name in model_names %}
+          <option value="{{ name }}" {% if name == best_model %}selected{% endif %}>
+            {{ name }}{% if name == best_model %} (Recommended){% endif %}
+          </option>
+          {% endfor %}
+        </select>
+
+        <!-- Single Message Mode -->
+        <div id="single-mode-panel">
+          <label for="message-input" class="field-label">Message Text</label>
+          <textarea
+            id="message-input"
+            rows="4"
+            placeholder="Type or paste an SMS / email message here (e.g., Congratulations! You won a FREE gift card...)"
+          ></textarea>
+
+          <div class="highlight-block">
+            <span class="field-label">Highlighted Message View</span>
+            <div id="highlighted-message" class="highlight-view" aria-live="polite">
+              Analyze a message to see its word-level classifier weights.
+            </div>
+            <p class="muted">Red words push toward Spam; green words push toward Ham. Hover for the exact weight.</p>
+          </div>
+
+          <div class="actions">
+            <button id="predict-btn" class="btn-primary">Analyze &amp; Log</button>
+            <button id="clear-btn" class="btn-secondary" type="button">Clear</button>
+            <label class="live-toggle">
+              <input type="checkbox" id="live-typing-toggle" checked />
+              <span>Auto-adjust while typing</span>
+            </label>
+          </div>
+
+          <div class="samples-block">
+            <span class="field-label">Quick Sample Messages:</span>
+            <div class="sample-chips">
+              {% for s in samples %}
+              <button type="button" class="sample-chip" data-text="{{ s.text }}">{{ s.title }}</button>
+              {% endfor %}
+            </div>
+          </div>
+
+          <div class="challenge-block">
+            <span class="field-label">Rule-Based vs. ML Challenge</span>
+            <p class="muted">Try realistic messages that contain no dictionary trigger words.</p>
+            <div class="sample-chips">
+              {% for challenge in challenges %}
+              <button
+                type="button"
+                class="sample-chip challenge-chip"
+                data-title="{{ challenge.title }}"
+                data-text="{{ challenge.text }}"
+              >{{ challenge.category }}: {{ challenge.title }}</button>
+              {% endfor %}
+            </div>
+            <div id="challenge-result" class="challenge-result hidden" aria-live="polite"></div>
+          </div>
+        </div>
+
+        <!-- Batch Mode -->
+        <div id="batch-mode-panel" class="hidden">
+          <label for="batch-input" class="field-label">Multiple Messages (One Per Line, up to 50)</label>
+          <textarea
+            id="batch-input"
+            rows="5"
+            placeholder="Congratulations! Claim your FREE prize now!&#10;Hey, are we meeting at 4pm in the library?&#10;URGENT: Verify your bank account at http://fake-link.com"
+          ></textarea>
+          <div class="actions">
+            <button id="batch-btn" class="btn-primary" type="button">Run Batch Check &amp; Log All</button>
+            <button id="batch-sample-btn" class="btn-secondary" type="button">Load Demo Batch</button>
+          </div>
+          <label for="batch-file-input" class="field-label">Upload &amp; Scan a .txt or .csv file (up to 5,000 messages / 5 MB)</label>
+          <div id="file-dropzone" class="file-dropzone">
+            <span>Drag and drop a UTF-8 file here, or</span>
+            <label for="batch-file-input" class="btn-secondary btn-sm">Choose File</label>
+            <span id="batch-file-name" class="file-name">No file selected</span>
+            <input id="batch-file-input" class="visually-hidden" type="file" accept=".txt,.csv,text/plain,text/csv" />
+          </div>
+          <div class="actions">
+            <button id="batch-file-btn" class="btn-primary" type="button">Upload &amp; Scan File</button>
+            <button id="download-report-btn" class="btn-secondary hidden" type="button">Download CSV Report</button>
+          </div>
+          <div id="batch-results" class="batch-results hidden"></div>
+        </div>
+      </div>
+
+      <!-- Result & NLTK Preprocessing Breakdown -->
+      <div class="card">
+        <div class="card-header">
+          <h2>Classification Result &amp; NLTK Pipeline</h2>
+          <p>Live prediction verdict, surface rule signals, and internal NLTK transformations.</p>
+        </div>
+
+        <div id="result-placeholder" class="empty-state">
+          Start typing a message or click any sample button to inspect the prediction, NLTK tokens, and live-adjusting charts.
+        </div>
+
+        <div id="error-box" class="error-box hidden"></div>
+
+        <div id="result-panel" class="hidden">
+          <div id="verdict-banner" class="verdict-banner">
+            <div>
+              <span class="verdict-caption" id="verdict-model"></span>
+              <h3 id="verdict-label"></h3>
+            </div>
+            <span class="verdict-score" id="verdict-score"></span>
+          </div>
+
+          <div id="signals-strip" class="signals-strip"></div>
+
+          <div class="pipeline-steps">
+            <div class="step-row">
+              <span class="step-tag">1. Cleaned &amp; Normalized</span>
+              <code id="step-cleaned"></code>
+            </div>
+            <div class="step-row">
+              <span class="step-tag">2. Tokenization (NLTK)</span>
+              <div class="token-list" id="step-tokens"></div>
+            </div>
+            <div class="step-row">
+              <span class="step-tag">3. Stopword Removal</span>
+              <div class="token-list" id="step-nostop"></div>
+            </div>
+            <div class="step-row">
+              <span class="step-tag">4. Stemming (Porter)</span>
+              <div class="token-list" id="step-stemmed"></div>
+            </div>
+            <div class="step-row">
+              <span class="step-tag">5. Lemmatization (WordNet)</span>
+              <div class="token-list" id="step-lemmatized"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Row 2: Reactive Charts Adjusted by Typed Message -->
+    <section class="grid-two section-gap">
+      <div class="card">
+        <div class="card-header">
+          <h2>Live 4-Model Agreement (Current Message)</h2>
+          <p>Shows how SVM, Logistic Regression, Naive Bayes, and Rule-Based score your typed text.</p>
+        </div>
+        <div id="live-model-chart"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Word &amp; Rule Impact (Current Message)</h2>
+          <p>Shows which tokens or triggered rules push your message toward Spam (+) vs Ham (-).</p>
+        </div>
+        <div id="live-token-chart"></div>
+      </div>
+    </section>
+
+    <section class="section-gap">
+      <div class="card">
+        <div class="card-header">
+          <h2>Spam vs. Ham: Unigram &amp; Bigram Indicators</h2>
+          <p>Class-contrastive Naive Bayes log-probability weights reveal single words and two-word phrases associated with each class.</p>
+        </div>
+        <img class="chart-img ngram-chart" src="{{ url_for('serve_chart', filename='spam_ham_ngram_comparison.png') }}" alt="Comparative top unigram and bigram indicators for Spam and Ham" />
+      </div>
+    </section>
+
+    <!-- Row 3: Live Session Tracker + Interactive Confusion Matrix -->
+    <section class="grid-two section-gap">
+      <div class="card">
+        <div class="card-header header-with-action">
+          <div>
+            <h2>Live Session Message Tracker</h2>
+            <p>Tracks all messages logged via Single or Batch analysis during this session.</p>
+          </div>
+          <button id="reset-session-btn" class="btn-secondary btn-sm" type="button">Reset</button>
+        </div>
+        <div id="session-donut-chart"></div>
+        <div id="session-history-chart"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header header-with-action">
+          <div>
+            <h2>Interactive Confusion Matrix</h2>
+            <p>Switch between all 4 approaches on the {{ "{:,}".format(summary.total_messages * 2 // 10) }}-sample test split.</p>
+          </div>
+          <select id="cm-model-select" class="select-input select-compact">
+            {% for name in model_names %}
+            <option value="{{ name }}" {% if name == best_model %}selected{% endif %}>{{ name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div id="interactive-cm-chart"></div>
+      </div>
+    </section>
+
+    <!-- Row 4: Benchmark Table + Adjustable Vocabulary Explorer -->
+    <section class="grid-two section-gap">
+      <div class="card">
+        <div class="card-header">
+          <h2>Classifier &amp; 5-Fold CV Benchmark</h2>
+          <p>Multi-source dataset ({{ "{:,}".format(summary.ham_count) }} Ham / {{ "{:,}".format(summary.spam_count) }} Spam)</p>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Approach</th>
+                <th>Accuracy</th>
+                <th>Precision</th>
+                <th>Recall</th>
+                <th>F1-Score</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for row in metrics %}
+              <tr {% if row.Model == best_model %}class="best-row"{% endif %}>
+                <td>
+                  <strong>{{ row.Model }}</strong>
+                  {% if row.Model == best_model %}<span class="mini-badge">Best</span>{% endif %}
+                </td>
+                <td>{{ row["Accuracy"] }}%</td>
+                <td>{{ row["Precision"] }}%</td>
+                <td>{{ row["Recall"] }}%</td>
+                <td>{{ row["F1-Score"] }}%</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <div class="static-chart-wrap">
+          <img class="chart-img" src="{{ url_for('serve_chart', filename='cross_validation_scores.png') }}" alt="5-Fold Cross-Validation Stability Chart" />
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Adjustable Vocabulary Explorer (Top-<span id="topn-label">10</span> Terms)</h2>
+          <p>Adjust slider and class filter to inspect strongest Naive Bayes log-odds indicators.</p>
+        </div>
+        <div class="explorer-controls">
+          <div class="control-group">
+            <label for="kw-polarity" class="field-label inline-lbl">Class:</label>
+            <select id="kw-polarity" class="select-input select-compact">
+              <option value="spam" selected>Spam Indicators</option>
+              <option value="ham">Ham Indicators</option>
+            </select>
+          </div>
+          <div class="control-group slider-group">
+            <label for="kw-topn" class="field-label inline-lbl">Top N:</label>
+            <input type="range" id="kw-topn" min="5" max="20" value="10" />
+          </div>
+        </div>
+        <div id="interactive-kw-chart"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container">
+      SpamShield — Smart SMS &amp; Text Spam Detection • Built with Python, NLTK, scikit-learn &amp; Flask
+    </div>
+  </footer>
+
+  <script id="dashboard-data" type="application/json">{{ dashboard_data | tojson }}</script>
+  <script src="{{ url_for('static', filename='charts.js') }}"></script>
+  <script>
+    const DASHBOARD = JSON.parse(document.getElementById("dashboard-data").textContent);
+
+    const messageInput = document.getElementById("message-input");
+    const batchInput = document.getElementById("batch-input");
+    const modelSelect = document.getElementById("model-select");
+    const liveTypingToggle = document.getElementById("live-typing-toggle");
+    const predictBtn = document.getElementById("predict-btn");
+    const clearBtn = document.getElementById("clear-btn");
+    const batchBtn = document.getElementById("batch-btn");
+    const batchSampleBtn = document.getElementById("batch-sample-btn");
+    const batchFileBtn = document.getElementById("batch-file-btn");
+    const batchFileInput = document.getElementById("batch-file-input");
+    const fileDropzone = document.getElementById("file-dropzone");
+    const batchFileName = document.getElementById("batch-file-name");
+    const downloadReportBtn = document.getElementById("download-report-btn");
+    const batchResultsEl = document.getElementById("batch-results");
+    const highlightedMessageEl = document.getElementById("highlighted-message");
+    const challengeResultEl = document.getElementById("challenge-result");
+    const resetSessionBtn = document.getElementById("reset-session-btn");
+    const placeholder = document.getElementById("result-placeholder");
+    const errorBox = document.getElementById("error-box");
+    const resultPanel = document.getElementById("result-panel");
+    const verdictBanner = document.getElementById("verdict-banner");
+    const verdictModel = document.getElementById("verdict-model");
+    const verdictLabel = document.getElementById("verdict-label");
+    const verdictScore = document.getElementById("verdict-score");
+    const signalsStripEl = document.getElementById("signals-strip");
+
+    const liveModelChartEl = document.getElementById("live-model-chart");
+    const liveTokenChartEl = document.getElementById("live-token-chart");
+    const sessionDonutEl = document.getElementById("session-donut-chart");
+    const sessionHistoryEl = document.getElementById("session-history-chart");
+    const cmSelectEl = document.getElementById("cm-model-select");
+    const cmChartEl = document.getElementById("interactive-cm-chart");
+    const kwPolarityEl = document.getElementById("kw-polarity");
+    const kwTopNEl = document.getElementById("kw-topn");
+    const topNLabelEl = document.getElementById("topn-label");
+    const kwChartEl = document.getElementById("interactive-kw-chart");
+
+    const sessionEntries = [];
+    let debounceTimer = null;
+    let lastBatchItems = [];
+
+    // Mode tabs (Single vs Batch)
+    document.querySelectorAll(".mode-tab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        document.querySelectorAll(".mode-tab").forEach((t) => t.classList.remove("active"));
+        tab.classList.add("active");
+        const isBatch = tab.dataset.mode === "batch";
+        document.getElementById("single-mode-panel").classList.toggle("hidden", isBatch);
+        document.getElementById("batch-mode-panel").classList.toggle("hidden", !isBatch);
+      });
+    });
+
+    function renderTokenChips(containerId, tokens, chipClass = "") {
+      const container = document.getElementById(containerId);
+      container.innerHTML = "";
+      if (!tokens || tokens.length === 0) {
+        container.innerHTML = '<span class="muted">(none)</span>';
+        return;
+      }
+      tokens.forEach((tok) => {
+        const span = document.createElement("span");
+        span.className = `token-chip ${chipClass}`;
+        span.textContent = tok;
+        container.appendChild(span);
+      });
+    }
+
+    function renderSignals(signals) {
+      if (!signals) {
+        signalsStripEl.innerHTML = "";
+        return;
+      }
+      const items = [
+        `URLs: ${signals.url_count}`,
+        `Numbers: ${signals.number_count}`,
+        `Exclamations: ${signals.exclamation_count}`,
+        `Caps: ${(signals.uppercase_ratio * 100).toFixed(0)}%`,
+        `Triggers: ${signals.matched_triggers.length}`,
+      ];
+      signalsStripEl.innerHTML = items
+        .map((txt) => `<span class="signal-pill">${txt}</span>`)
+        .join("");
+    }
+
+    function clearLiveView() {
+      errorBox.classList.add("hidden");
+      resultPanel.classList.add("hidden");
+      placeholder.classList.remove("hidden");
+      renderModelAgreementChart(liveModelChartEl, []);
+      renderTokenContributionChart(liveTokenChartEl, []);
+      renderHighlightedMessage(highlightedMessageEl, messageInput.value, []);
+    }
+
+    async function analyzeMessage({ recordSession = false } = {}) {
+      const text = messageInput.value;
+      const model = modelSelect.value;
+
+      if (!text.trim()) {
+        if (recordSession) {
+          placeholder.classList.add("hidden");
+          resultPanel.classList.add("hidden");
+          errorBox.textContent = "Please enter a non-empty message first.";
+          errorBox.classList.remove("hidden");
+        } else {
+          clearLiveView();
+        }
+        return null;
+      }
+
+      errorBox.classList.add("hidden");
+      if (recordSession) {
+        predictBtn.disabled = true;
+        predictBtn.textContent = "Analyzing...";
+      }
+
+      try {
+        const response = await fetch("/api/predict", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: text, model }),
+        });
+        const data = await response.json();
+
+        if (!response.ok) {
+          placeholder.classList.add("hidden");
+          resultPanel.classList.add("hidden");
+          errorBox.textContent = data.error || "Unable to classify message.";
+          errorBox.classList.remove("hidden");
+          return null;
+        }
+
+        placeholder.classList.add("hidden");
+        resultPanel.classList.remove("hidden");
+
+        verdictBanner.className = `verdict-banner ${data.is_spam ? "spam" : "ham"}`;
+        verdictModel.textContent = `Classifier: ${data.model_used}`;
+        verdictLabel.textContent = data.predicted_label;
+        verdictScore.textContent = data.score;
+
+        renderSignals(data.steps.signals);
+        document.getElementById("step-cleaned").textContent = data.steps.cleaned || "(empty)";
+        renderTokenChips("step-tokens", data.steps.tokens);
+        renderTokenChips("step-nostop", data.steps.without_stopwords);
+        renderTokenChips("step-stemmed", data.steps.stemmed, "stem");
+        renderTokenChips("step-lemmatized", data.steps.lemmatized, "lemma");
+
+        renderModelAgreementChart(liveModelChartEl, data.model_scores);
+        renderTokenContributionChart(liveTokenChartEl, data.token_contributions);
+        renderHighlightedMessage(
+          highlightedMessageEl,
+          text,
+          data.word_weights
+        );
+
+        if (recordSession) {
+          const activeModelScore = data.model_scores.find((m) => m.model === data.model_used);
+          sessionEntries.push({
+            preview: text.trim().slice(0, 48),
+            isSpam: data.is_spam,
+            spamPercent: activeModelScore ? activeModelScore.spam_percent : (data.is_spam ? 100 : 0),
+          });
+          renderSessionTracker(sessionDonutEl, sessionHistoryEl, sessionEntries);
+        }
+        return data;
+      } catch (err) {
+        errorBox.textContent = "Connection error while contacting the classification server.";
+        errorBox.classList.remove("hidden");
+        return null;
+      } finally {
+        if (recordSession) {
+          predictBtn.disabled = false;
+          predictBtn.textContent = "Analyze & Log";
+        }
+      }
+    }
+
+    async function runBatchCheck() {
+      const messages = batchInput.value;
+      const model = modelSelect.value;
+      batchBtn.disabled = true;
+      batchBtn.textContent = "Running Batch...";
+
+      try {
+        const res = await fetch("/api/batch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ messages, model }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showBatchError(data.error || "Unable to classify batch messages.");
+          return;
+        }
+
+        completeBatch(data);
+      } catch (_err) {
+        showBatchError("Connection error while classifying the batch.");
+      } finally {
+        batchBtn.disabled = false;
+        batchBtn.textContent = "Run Batch Check & Log All";
+      }
+    }
+
+    function showBatchError(message) {
+      batchResultsEl.replaceChildren();
+      const error = document.createElement("div");
+      error.className = "error-box";
+      error.textContent = message;
+      batchResultsEl.appendChild(error);
+      batchResultsEl.classList.remove("hidden");
+      downloadReportBtn.classList.add("hidden");
+      lastBatchItems = [];
+    }
+
+    function completeBatch(data) {
+      lastBatchItems = data.items;
+      batchResultsEl.replaceChildren();
+      const summary = document.createElement("div");
+      summary.className = "batch-summary";
+      summary.textContent =
+        `Processed ${data.total} messages (${data.spam_count} Spam, ${data.ham_count} Ham) using ${data.model_used}`;
+      batchResultsEl.appendChild(summary);
+
+      data.items.forEach((item) => {
+        const row = document.createElement("div");
+        row.className = "batch-item";
+        const badge = document.createElement("span");
+        badge.className = `mini-pill ${item.is_spam ? "spam-tag" : "ham-tag"}`;
+        badge.textContent = item.is_spam ? "SPAM" : "HAM";
+        const message = document.createElement("span");
+        message.className = "batch-msg";
+        message.textContent = item.message;
+        const score = document.createElement("span");
+        score.className = "batch-score";
+        score.textContent = `${item.confidence_percent.toFixed(1)}% confidence`;
+        row.append(badge, message, score);
+        batchResultsEl.appendChild(row);
+      });
+      batchResultsEl.classList.remove("hidden");
+      downloadReportBtn.classList.remove("hidden");
+
+      data.items.forEach((item) => {
+        sessionEntries.push({
+          preview: item.message.slice(0, 48),
+          isSpam: item.is_spam,
+          spamPercent: item.spam_percent,
+        });
+      });
+      renderSessionTracker(sessionDonutEl, sessionHistoryEl, sessionEntries);
+    }
+
+    async function runBatchFile() {
+      const file = batchFileInput.files[0];
+      if (!file) {
+        showBatchError("Choose a .txt or .csv file before scanning.");
+        return;
+      }
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("model", modelSelect.value);
+      batchFileBtn.disabled = true;
+      batchFileBtn.textContent = "Scanning File...";
+
+      try {
+        const response = await fetch("/api/batch-file", {
+          method: "POST",
+          body: formData,
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          showBatchError(data.error || "Unable to scan the uploaded file.");
+          return;
+        }
+        completeBatch(data);
+      } catch (_err) {
+        showBatchError("Connection error while uploading the file.");
+      } finally {
+        batchFileBtn.disabled = false;
+        batchFileBtn.textContent = "Upload & Scan File";
+      }
+    }
+
+    function downloadBatchReport() {
+      if (lastBatchItems.length === 0) return;
+      const columns = [
+        "message",
+        "predicted_label",
+        "spam_likelihood_percent",
+        "confidence_percent",
+      ];
+      const csvCell = (value) => {
+        let text = String(value);
+        if (/^[=+\-@]/.test(text)) text = `'${text}`;
+        return `"${text.replace(/"/g, '""')}"`;
+      };
+      const rows = lastBatchItems.map((item) =>
+        [
+          item.message,
+          item.predicted_label,
+          item.spam_percent.toFixed(2),
+          item.confidence_percent.toFixed(2),
+        ].map(csvCell).join(",")
+      );
+      const blob = new Blob(
+        [[columns.join(","), ...rows].join("\r\n")],
+        { type: "text/csv;charset=utf-8" }
+      );
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "spamshield_batch_report.csv";
+      link.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function renderChallengeResult(data, title) {
+      const rule = data.model_scores.find((item) => item.model === "Rule-Based (Dictionary)");
+      const svm = data.model_scores.find((item) => item.model === "Support Vector Machine (SVM)");
+      challengeResultEl.replaceChildren();
+      const heading = document.createElement("strong");
+      heading.textContent = `${title}:`;
+      challengeResultEl.appendChild(heading);
+      const table = document.createElement("table");
+      table.innerHTML = `
+        <thead><tr><th>Approach</th><th>Prediction</th></tr></thead>
+        <tbody>
+          <tr><td>Rule-Based Dictionary</td><td>${rule ? escapeHtml(rule.predicted_label) : "Unavailable"}</td></tr>
+          <tr><td>Linear SVM</td><td>${svm ? escapeHtml(svm.predicted_label) : "Unavailable"}</td></tr>
+        </tbody>`;
+      challengeResultEl.appendChild(table);
+      challengeResultEl.classList.remove("hidden");
+    }
+
+    batchFileBtn.addEventListener("click", runBatchFile);
+    downloadReportBtn.addEventListener("click", downloadBatchReport);
+    batchFileInput.addEventListener("change", () => {
+      batchFileName.textContent = batchFileInput.files[0]
+        ? batchFileInput.files[0].name
+        : "No file selected";
+    });
+    ["dragenter", "dragover"].forEach((eventName) => {
+      fileDropzone.addEventListener(eventName, (event) => {
+        event.preventDefault();
+        fileDropzone.classList.add("drag-active");
+      });
+    });
+    ["dragleave", "drop"].forEach((eventName) => {
+      fileDropzone.addEventListener(eventName, (event) => {
+        event.preventDefault();
+        fileDropzone.classList.remove("drag-active");
+      });
+    });
+    fileDropzone.addEventListener("drop", (event) => {
+      const [file] = event.dataTransfer.files;
+      if (!file) return;
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      batchFileInput.files = transfer.files;
+      batchFileInput.dispatchEvent(new Event("change"));
+    });
+
+    function updateStaticInteractiveCharts() {
+      const cmModel = cmSelectEl.value;
+      renderConfusionMatrix(cmChartEl, DASHBOARD.confusionMatrices[cmModel], cmModel);
+
+      const n = Number(kwTopNEl.value);
+      topNLabelEl.textContent = n;
+      renderTopKeywordsChart(
+        kwChartEl,
+        DASHBOARD.topSpamTerms,
+        DASHBOARD.topHamTerms,
+        kwPolarityEl.value,
+        n
+      );
+    }
+
+    predictBtn.addEventListener("click", () => analyzeMessage({ recordSession: true }));
+    batchBtn.addEventListener("click", runBatchCheck);
+    batchSampleBtn.addEventListener("click", () => {
+      batchInput.value = [
+        "Congratulations! You have won a FREE $1,000 gift card. Click http://claim-now.biz",
+        "Hey, are we still meeting at the library around 4 PM for our NLP slides?",
+        "URGENT! Your mobile number won a cash prize. Call 09061701461 now!",
+        "Please send the updated assignment PDF before tonight's deadline. Thanks!",
+      ].join("\n");
+    });
+
+    messageInput.addEventListener("input", () => {
+      if (!liveTypingToggle.checked) return;
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => analyzeMessage({ recordSession: false }), 220);
+    });
+
+    modelSelect.addEventListener("change", () => {
+      if (messageInput.value.trim()) {
+        analyzeMessage({ recordSession: false });
+      }
+    });
+
+    clearBtn.addEventListener("click", () => {
+      messageInput.value = "";
+      clearLiveView();
+    });
+
+    resetSessionBtn.addEventListener("click", () => {
+      sessionEntries.length = 0;
+      renderSessionTracker(sessionDonutEl, sessionHistoryEl, sessionEntries);
+    });
+
+    document.querySelectorAll(".sample-chip:not(.challenge-chip)").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        messageInput.value = btn.dataset.text;
+        analyzeMessage({ recordSession: true });
+      });
+    });
+
+    document.querySelectorAll(".challenge-chip").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        messageInput.value = btn.dataset.text;
+        const data = await analyzeMessage({ recordSession: true });
+        if (data) renderChallengeResult(data, btn.dataset.title);
+      });
+    });
+
+    cmSelectEl.addEventListener("change", updateStaticInteractiveCharts);
+    kwPolarityEl.addEventListener("change", updateStaticInteractiveCharts);
+    kwTopNEl.addEventListener("input", updateStaticInteractiveCharts);
+
+    clearLiveView();
+    renderSessionTracker(sessionDonutEl, sessionHistoryEl, sessionEntries);
+    updateStaticInteractiveCharts();
+  </script>
+</body>
+</html>
